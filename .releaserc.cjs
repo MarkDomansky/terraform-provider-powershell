@@ -35,6 +35,12 @@ module.exports = {
     // only on conventional commits. To land a commit without releasing, put
     // [skip ci] in the message.
     //
+    // The catch-all matches `header` (the first line), NOT `message`. Rules are
+    // micromatch globs, and `**` never matches across a newline, so a
+    // `message` rule silently fails on every commit with a body - including
+    // every squash merge with a description - and a `build:`/`chore:`/`ci:`
+    // commit then falls through to the preset defaults and releases nothing.
+    //
     // BREAKING -> MINOR, ON PURPOSE. A breaking change would normally bump the
     // major, which from 0.x means jumping straight to 1.0.0 - a commitment to
     // 1.0 API stability made by accident, by one commit message, now that
@@ -58,7 +64,7 @@ module.exports = {
           { breaking: true, release: 'minor' },
           { type: 'feat', release: 'minor' },
           { revert: true, release: 'patch' },
-          { message: '**', release: 'patch' },
+          { header: '**', release: 'patch' },
         ],
       },
     ],
