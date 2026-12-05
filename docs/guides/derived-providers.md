@@ -55,6 +55,24 @@ timeouts. The fork's release pipeline downloads the matching sidecar binaries
 from this repo's releases at package time - derived providers never compile C#
 (or vendor engine code).
 
+## Built-in provider attributes
+
+Every derived provider inherits this engine's provider attributes alongside
+its own `provider.tfps.json` attributes. Most of them drive engine behavior
+(`startup_script`, `shutdown_script`, `timeout`, `provider_data`,
+`sensitive_provider_data`, and every `session_*` argument), and redeclaring one
+of those names in `provider.tfps.json` is a load error.
+
+The **pass-through** connection arguments are different: `server`, `username`,
+`password`, `certificate_thumbprint`, `certificate_path`, and
+`certificate_password` are never used by the engine, only copied into
+`$global:ProviderData`. A derived provider may redeclare any of them. Its
+declaration then **replaces** the built-in: its own type, description,
+`sensitive` flag and `env` fallback apply (the engine's
+`POWERSHELL_PROVIDER_*` variable no longer feeds it), and the value reaches
+scripts as `$global:ProviderData.Config.<name>` like every other custom
+attribute — not at the top level of `$global:ProviderData`.
+
 Prefer the generic route when a full provider is overkill: the
 [submodule pattern](../index.md#using-two-provider-aliases-in-a-submodule)
 wraps `powershell_script` in a Terraform module with typed variables and needs
@@ -67,6 +85,9 @@ no compilation at all.
   `Definition`, `Settings`, `LoadSettings`, `Factory`, ...) or the manifest
   format is a breaking change for forks, even though this repo's semver maps
   breaking to minor.
+- Adding a **built-in provider attribute** is a breaking change too: a fork
+  whose `provider.tfps.json` already declares that name fails to load, unless
+  the new attribute is added to the pass-through set above.
 - The engine's release zips are also a distribution channel: derived
   providers extract `pshost` from them by name. Keep the archive layout
   (sidecar at the zip root) stable.

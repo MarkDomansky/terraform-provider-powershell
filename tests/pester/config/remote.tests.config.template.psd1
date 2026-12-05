@@ -20,7 +20,7 @@
 #   SessionUsername / SessionPassword
 #   SessionUseSSL           [bool]   winrm over HTTPS
 #   SessionAuthentication            winrm auth (Default/Negotiate/Kerberos/...)
-#   SessionCertThumbprint            winrm client-cert auth
+#   SessionCertificateThumbprint     winrm client-cert auth (cert must be in the Windows store)
 #   SessionConfigurationName         winrm endpoint, e.g. "PowerShell.7"
 #   SessionKeyFile                   ssh private key path
 #   SessionVmName / SessionVmId      vmguest (PowerShell Direct) target

@@ -37,14 +37,6 @@ provider "powershell" {
 }
 ```
 
-> **State sharing changed:** the provider no longer pre-creates a
-> `$global:ProviderState` bag. Scripts manage their own globals instead — the
-> PowerShell runspace is persistent for the whole Terraform run, so any
-> `$global:*` variable a script creates survives across every later operation.
-> Initialize it once in `startup_script` (e.g. `$global:ProviderState = @{}`); the
-> name is up to you. Note there is no longer any automatic rollback of globals when
-> a script fails.
-
 ## Schema
 
 ### Optional
@@ -60,7 +52,9 @@ All optional. Whatever you set is exposed to every script — startup, CRUD and 
 - `server` (String) - Exposed as `$global:ProviderData.server`.
 - `username` (String) - Exposed as `$global:ProviderData.username`.
 - `password` (String, **Sensitive**) - Exposed as `$global:ProviderData.password`. Can also be supplied via the `POWERSHELL_PROVIDER_PASSWORD` environment variable — see the security note below.
-- `cert_thumbprint` (String) - Exposed as `$global:ProviderData.cert_thumbprint`.
+- `certificate_thumbprint` (String) - Exposed as `$global:ProviderData.certificate_thumbprint`. Effectively **Windows-only**: the cmdlets that take a thumbprint (and the `Cert:` drive) look it up in the Windows certificate store. Use `certificate_path` on Linux and macOS.
+- `certificate_path` (String) - Path to a certificate file, typically a PFX holding the private key. Exposed as `$global:ProviderData.certificate_path`. The cross-platform alternative to `certificate_thumbprint`; your scripts pass it on (e.g. `-CertificateFilePath`).
+- `certificate_password` (String, **Sensitive**) - Password for the `certificate_path` file. Exposed as `$global:ProviderData.certificate_password` (a plain string; use `ConvertTo-SecureString -AsPlainText` where a cmdlet wants a `SecureString`). Can also be supplied via the `POWERSHELL_PROVIDER_CERTIFICATE_PASSWORD` environment variable.
 - `provider_data` (String) - Arbitrary data as a JSON object string (use `jsonencode({...})`), decoded to a hashtable and exposed as `$global:ProviderData.Data`.
 - `sensitive_provider_data` (String, **Sensitive**) - Arbitrary sensitive data as a JSON object string, decoded to a hashtable and exposed as `$global:ProviderData.SensitiveData`. Redacted from CLI output.
 
@@ -75,7 +69,7 @@ All optional. Set `session_type` to run every script on a remote computer. See [
 - `session_password` (String, **Sensitive**) - Remote session credential password. Can also be supplied via the `POWERSHELL_PROVIDER_SESSION_PASSWORD` environment variable.
 - `session_use_ssl` (Bool) - `winrm` only: connect over HTTPS (port 5986).
 - `session_authentication` (String) - `winrm` only: `Default`, `Basic`, `Negotiate`, `Kerberos`, `Credssp`, `Digest`, or `NegotiateWithImplicitCredential`.
-- `session_cert_thumbprint` (String) - `winrm` only: client-certificate thumbprint (used instead of username/password).
+- `session_certificate_thumbprint` (String) - `winrm` only: client-certificate thumbprint (used instead of username/password). The certificate and its private key must already be in the Windows certificate store of the account running `terraform` — WinRM has no certificate-file option and the provider never imports one — so this is effectively **Windows-only**.
 - `session_configuration_name` (String) - `winrm` only: session configuration endpoint, e.g. `PowerShell.7`.
 - `session_key_file` (String) - `ssh` only: path to the private key file.
 - `session_vm_name` (String) - `vmguest` only: VM name for PowerShell Direct (needs `session_username`/`session_password`).
@@ -220,18 +214,20 @@ mutations until after the work that can fail has succeeded.
 ## Using connection arguments
 
 The provider accepts a set of optional, typed connection arguments — `server`,
-`username`, `password` (sensitive), `cert_thumbprint`, `provider_data`, and
+`username`, `password` (sensitive), `certificate_thumbprint`, `certificate_path`,
+`certificate_password` (sensitive), `provider_data`, and
 `sensitive_provider_data` (JSON object strings). Whatever you set is decoded once
 and exposed to **every** script (startup, CRUD, shutdown) as the
 `$global:ProviderData` hashtable:
 
 ```hcl
 provider "powershell" {
-  server          = "db01.example.com"
-  username        = "svc-deploy"
-  password        = var.deploy_password           # sensitive
-  cert_thumbprint = "AB12CD34…"
-  provider_data   = jsonencode({ environment = "prod", retries = 3 })
+  server               = "db01.example.com"
+  username             = "svc-deploy"
+  password             = var.deploy_password      # sensitive
+  certificate_path     = "/secrets/app.pfx"       # or certificate_thumbprint (Windows only)
+  certificate_password = var.pfx_password         # sensitive
+  provider_data        = jsonencode({ environment = "prod", retries = 3 })
 
   sensitive_provider_data = jsonencode({ api_key = var.api_key })   # redacted from output
 }
@@ -252,12 +248,18 @@ resource "powershell_script" "thing" {
 
 `$global:ProviderData` is read-only configuration and is separate from any
 `$global:*` state your scripts manage. Provider configuration is never stored in
-Terraform state (though it is embedded in saved plan files). To keep `password`
-and `session_password` out of configuration files entirely, supply them through
-the `POWERSHELL_PROVIDER_PASSWORD` / `POWERSHELL_PROVIDER_SESSION_PASSWORD`
+Terraform state (though it is embedded in saved plan files). To keep `password`,
+`certificate_password` and `session_password` out of configuration files
+entirely, supply them through the `POWERSHELL_PROVIDER_PASSWORD` /
+`POWERSHELL_PROVIDER_CERTIFICATE_PASSWORD` / `POWERSHELL_PROVIDER_SESSION_PASSWORD`
 environment variables — an explicitly configured attribute wins over the
 environment. Other secrets belong in `sensitive_provider_data` (exposed as
 `$global:ProviderData.SensitiveData`).
+
+The engine never reads the certificate arguments itself; they mean whatever your
+scripts do with them. Paths and thumbprints are resolved **where the scripts
+run** — on the remote computer when `session_type` is set, not on the machine
+running `terraform`.
 
 ## Execution model and timeouts
 
@@ -300,7 +302,7 @@ provider "powershell" {
   session_use_ssl        = true                # WinRM over HTTPS (5986)
   session_authentication = "Negotiate"         # or Kerberos, Basic, Credssp, ...
   # session_configuration_name = "PowerShell.7"
-  # session_cert_thumbprint    = "AB12…"       # certificate auth instead of password
+  # session_certificate_thumbprint = "AB12…"   # certificate auth instead of password (Windows only)
 }
 ```
 
