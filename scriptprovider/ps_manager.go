@@ -383,7 +383,8 @@ func (m *PSManager) Close() error {
 			done <- m.cmd.Wait()
 		}()
 		select {
-		case <-done:
+		case err := <-done:
+			_ = err // exit status is irrelevant once shutdown was requested
 		case <-time.After(5 * time.Second):
 			_ = m.cmd.Process.Kill()
 		}
