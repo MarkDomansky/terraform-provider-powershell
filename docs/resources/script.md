@@ -45,7 +45,7 @@ the output (success) stream**, typically `[PSCustomObject]@{ id = '...'; ... }`.
 no `$OutputData` variable. The following are available inside any CRUD script:
 
 - `$InputData` (Hashtable) - Bound parameter parsed from `input_data` JSON. On read/update/delete operations, also includes the resource `id`.
-- `$global:ProviderData` (Hashtable) - Read-only connection arguments configured on the provider block (`server`, `username`, `password`, `cert_thumbprint`, the decoded `provider_data` argument as `$global:ProviderData.Data`, and the decoded `sensitive_provider_data` argument as `$global:ProviderData.SensitiveData`). Always present (empty if none were set).
+- `$global:ProviderData` (Hashtable) - Read-only connection arguments configured on the provider block (`server`, `username`, `password`, `certificate_thumbprint`, `certificate_path`, `certificate_password`, the decoded `provider_data` argument as `$global:ProviderData.Data`, and the decoded `sensitive_provider_data` argument as `$global:ProviderData.SensitiveData`). Always present (empty if none were set).
 - Your own `$global:*` variables - Any global a script creates persists across all operations in the Terraform run (the runspace is persistent). Initialize them in `startup_script`; the provider does not pre-create a state bag.
 - `$Action` (String) - Current lifecycle action: `"create"`, `"read"`, `"update"`, or `"delete"`.
 

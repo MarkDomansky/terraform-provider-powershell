@@ -3,7 +3,8 @@
 Demonstrates the provider's connection arguments and remote PowerShell sessions:
 
 - **Connection arguments** — `server`, `username`, `password` (sensitive),
-  `cert_thumbprint`, `provider_data`, and `sensitive_provider_data` (JSON object
+  `certificate_thumbprint`, `certificate_path`, `certificate_password` (sensitive),
+  `provider_data`, and `sensitive_provider_data` (JSON object
   strings) are exposed to every script as the `$global:ProviderData` hashtable.
 - **Remote sessions** — setting `session_*` arguments makes the provider open a
   remote session (WinRM, SSH, or VM guest) *before* the startup script and run

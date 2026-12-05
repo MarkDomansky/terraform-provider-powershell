@@ -42,7 +42,7 @@ variable "session_authentication" {
   type    = string
   default = ""
 }
-variable "session_cert_thumbprint" {
+variable "session_certificate_thumbprint" {
   type    = string
   default = ""
 }
@@ -100,7 +100,7 @@ provider "powershell" {
   session_password           = var.session_password == "" ? null : var.session_password
   session_use_ssl            = var.session_use_ssl == "" ? null : tobool(var.session_use_ssl)
   session_authentication     = var.session_authentication == "" ? null : var.session_authentication
-  session_cert_thumbprint    = var.session_cert_thumbprint == "" ? null : var.session_cert_thumbprint
+  session_certificate_thumbprint = var.session_certificate_thumbprint == "" ? null : var.session_certificate_thumbprint
   session_configuration_name = var.session_configuration_name == "" ? null : var.session_configuration_name
   session_key_file           = var.session_key_file == "" ? null : var.session_key_file
   session_vm_name            = var.session_vm_name == "" ? null : var.session_vm_name

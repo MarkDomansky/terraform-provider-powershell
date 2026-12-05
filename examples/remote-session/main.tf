@@ -12,7 +12,7 @@ terraform {
 # When session_* arguments are set, the provider opens a remote PowerShell
 # session BEFORE the startup script and runs EVERY script (startup, CRUD,
 # shutdown) on the remote computer. The typed connection arguments
-# (server / username / password / cert_thumbprint / provider_data) are exposed to
+# (server / username / password / certificate_* / provider_data) are exposed to
 # all scripts as the $global:ProviderData hashtable.
 #
 # NOTE: This example needs a reachable remote host, so it is illustrative. Pick

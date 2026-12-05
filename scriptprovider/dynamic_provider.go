@@ -54,29 +54,45 @@ func (p *definitionProvider) Schema(_ context.Context, _ provider.SchemaRequest,
 // decodeBuiltinModel reads the engine's built-in provider attributes one at a
 // time. A derived provider's schema is a superset of PowerShellProviderModel,
 // so a whole-config Get into the struct would fail on the custom attributes.
-func decodeBuiltinModel(ctx context.Context, cfg attrGetter, model *PowerShellProviderModel) diag.Diagnostics {
+// Built-ins named in overridden were redeclared by the provider manifest: the
+// schema slot now holds the derived provider's attribute (possibly a different
+// type), so they are left null here and reach scripts only via .Config.
+func decodeBuiltinModel(ctx context.Context, cfg attrGetter, model *PowerShellProviderModel, overridden map[string]bool) diag.Diagnostics {
+	targets := []struct {
+		name   string
+		target interface{}
+	}{
+		{"startup_script", &model.StartupScript},
+		{"shutdown_script", &model.ShutdownScript},
+		{"timeout", &model.Timeout},
+		{"server", &model.Server},
+		{"username", &model.Username},
+		{"password", &model.Password},
+		{"certificate_thumbprint", &model.CertificateThumbprint},
+		{"certificate_path", &model.CertificatePath},
+		{"certificate_password", &model.CertificatePassword},
+		{"provider_data", &model.ProviderData},
+		{"sensitive_provider_data", &model.SensitiveProviderData},
+		{"session_type", &model.SessionType},
+		{"session_host", &model.SessionHost},
+		{"session_port", &model.SessionPort},
+		{"session_username", &model.SessionUsername},
+		{"session_password", &model.SessionPassword},
+		{"session_use_ssl", &model.SessionUseSSL},
+		{"session_authentication", &model.SessionAuthentication},
+		{"session_certificate_thumbprint", &model.SessionCertificateThumbprint},
+		{"session_configuration_name", &model.SessionConfigurationName},
+		{"session_key_file", &model.SessionKeyFile},
+		{"session_vm_name", &model.SessionVMName},
+		{"session_vm_id", &model.SessionVMId},
+	}
 	var diags diag.Diagnostics
-	diags.Append(cfg.GetAttribute(ctx, path.Root("startup_script"), &model.StartupScript)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("shutdown_script"), &model.ShutdownScript)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("timeout"), &model.Timeout)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("server"), &model.Server)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("username"), &model.Username)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("password"), &model.Password)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("cert_thumbprint"), &model.CertThumbprint)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("provider_data"), &model.ProviderData)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("sensitive_provider_data"), &model.SensitiveProviderData)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_type"), &model.SessionType)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_host"), &model.SessionHost)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_port"), &model.SessionPort)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_username"), &model.SessionUsername)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_password"), &model.SessionPassword)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_use_ssl"), &model.SessionUseSSL)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_authentication"), &model.SessionAuthentication)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_cert_thumbprint"), &model.SessionCertThumbprint)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_configuration_name"), &model.SessionConfigurationName)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_key_file"), &model.SessionKeyFile)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_vm_name"), &model.SessionVMName)...)
-	diags.Append(cfg.GetAttribute(ctx, path.Root("session_vm_id"), &model.SessionVMId)...)
+	for _, t := range targets {
+		if overridden[t.name] {
+			continue
+		}
+		diags.Append(cfg.GetAttribute(ctx, path.Root(t.name), t.target)...)
+	}
 	return diags
 }
 
@@ -84,7 +100,7 @@ func decodeBuiltinModel(ctx context.Context, cfg attrGetter, model *PowerShellPr
 // framework validates the custom attributes from their schema declarations.
 func (p *definitionProvider) ValidateConfig(ctx context.Context, req provider.ValidateConfigRequest, resp *provider.ValidateConfigResponse) {
 	var model PowerShellProviderModel
-	resp.Diagnostics.Append(decodeBuiltinModel(ctx, req.Config, &model)...)
+	resp.Diagnostics.Append(decodeBuiltinModel(ctx, req.Config, &model, p.def.overriddenBuiltins)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -97,10 +113,11 @@ func (p *definitionProvider) ValidateConfig(ctx context.Context, req provider.Va
 // shutdown.ps1 wrap the practitioner's startup_script / shutdown_script.
 func (p *definitionProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	var model PowerShellProviderModel
-	resp.Diagnostics.Append(decodeBuiltinModel(ctx, req.Config, &model)...)
+	resp.Diagnostics.Append(decodeBuiltinModel(ctx, req.Config, &model, p.def.overriddenBuiltins)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	applyEnvFallbacks(&model, p.def.overriddenBuiltins)
 
 	var extra map[string]interface{}
 	if p.def.providerManifest != nil {

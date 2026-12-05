@@ -30,27 +30,29 @@ func nullProviderAttrs() map[string]tftypes.Value {
 	n := tftypes.NewValue(tftypes.Number, nil)
 	b := tftypes.NewValue(tftypes.Bool, nil)
 	return map[string]tftypes.Value{
-		"startup_script":             s,
-		"shutdown_script":            s,
-		"timeout":                    n,
-		"server":                     s,
-		"username":                   s,
-		"password":                   s,
-		"cert_thumbprint":            s,
-		"provider_data":              s,
-		"sensitive_provider_data":    s,
-		"session_type":               s,
-		"session_host":               s,
-		"session_port":               n,
-		"session_username":           s,
-		"session_password":           s,
-		"session_use_ssl":            b,
-		"session_authentication":     s,
-		"session_cert_thumbprint":    s,
-		"session_configuration_name": s,
-		"session_key_file":           s,
-		"session_vm_name":            s,
-		"session_vm_id":              s,
+		"startup_script":                 s,
+		"shutdown_script":                s,
+		"timeout":                        n,
+		"server":                         s,
+		"username":                       s,
+		"password":                       s,
+		"certificate_thumbprint":         s,
+		"certificate_path":               s,
+		"certificate_password":           s,
+		"provider_data":                  s,
+		"sensitive_provider_data":        s,
+		"session_type":                   s,
+		"session_host":                   s,
+		"session_port":                   n,
+		"session_username":               s,
+		"session_password":               s,
+		"session_use_ssl":                b,
+		"session_authentication":         s,
+		"session_certificate_thumbprint": s,
+		"session_configuration_name":     s,
+		"session_key_file":               s,
+		"session_vm_name":                s,
+		"session_vm_id":                  s,
 	}
 }
 
@@ -274,4 +276,58 @@ func TestProviderDataExposedToResources(t *testing.T) {
 	if got := fmt.Sprintf("%v", resp.OutputData["api_key"]); got != "s3cret" {
 		t.Errorf("ProviderData.SensitiveData.api_key = %q, want s3cret", got)
 	}
+}
+
+// TestCertificateArgumentsExposedToResources verifies the certificate_*
+// connection arguments reach scripts under their own names, and that
+// certificate_password falls back to its environment variable when unset.
+func TestCertificateArgumentsExposedToResources(t *testing.T) {
+	probe := `
+		[PSCustomObject]@{
+			id         = "res-1"
+			thumbprint = $global:ProviderData.certificate_thumbprint
+			path       = $global:ProviderData.certificate_path
+			password   = $global:ProviderData.certificate_password
+		}
+	`
+	run := func(t *testing.T, p *PowerShellProvider) map[string]interface{} {
+		t.Helper()
+		resp, err := p.psManager.Execute("create", probe, nil, 0)
+		if err != nil {
+			t.Fatalf("resource execute failed: %v", err)
+		}
+		if !resp.Success {
+			t.Fatalf("resource script error: %s", resp.Error)
+		}
+		return resp.OutputData
+	}
+
+	t.Run("configured", func(t *testing.T) {
+		t.Setenv(envCertificatePassword, "from-env")
+		out := run(t, configureWithAttrs(t, map[string]tftypes.Value{
+			"certificate_thumbprint": tftypes.NewValue(tftypes.String, "ABCDEF0123456789ABCDEF0123456789ABCDEF01"),
+			"certificate_path":       tftypes.NewValue(tftypes.String, "/secrets/app.pfx"),
+			"certificate_password":   tftypes.NewValue(tftypes.String, "from-config"),
+		}))
+		want := map[string]string{
+			"thumbprint": "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+			"path":       "/secrets/app.pfx",
+			"password":   "from-config", // explicit configuration wins over env
+		}
+		for k, v := range want {
+			if got := fmt.Sprintf("%v", out[k]); got != v {
+				t.Errorf("%s = %q, want %q", k, got, v)
+			}
+		}
+	})
+
+	t.Run("password from environment", func(t *testing.T) {
+		t.Setenv(envCertificatePassword, "from-env")
+		out := run(t, configureWithAttrs(t, map[string]tftypes.Value{
+			"certificate_path": tftypes.NewValue(tftypes.String, "/secrets/app.pfx"),
+		}))
+		if got := fmt.Sprintf("%v", out["password"]); got != "from-env" {
+			t.Errorf("password = %q, want from-env (the %s fallback)", got, envCertificatePassword)
+		}
+	})
 }

@@ -329,7 +329,7 @@ function ConvertTo-SessionTfvars {
         session_username           = $Scenario.SessionUsername
         session_password           = $Scenario.SessionPassword
         session_authentication     = $Scenario.SessionAuthentication
-        session_cert_thumbprint    = $Scenario.SessionCertThumbprint
+        session_certificate_thumbprint = $Scenario.SessionCertificateThumbprint
         session_configuration_name = $Scenario.SessionConfigurationName
         session_key_file           = $Scenario.SessionKeyFile
         session_vm_name            = $Scenario.SessionVmName

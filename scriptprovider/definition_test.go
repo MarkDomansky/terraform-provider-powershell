@@ -2,6 +2,7 @@ package scriptprovider
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -157,6 +158,33 @@ func TestLoadDefinitionErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("session attribute cannot be redeclared", func(t *testing.T) {
+		fs := base()
+		fs["provider/provider.tfps.json"] = &fstest.MapFile{Data: []byte(`{
+			"version": 1,
+			"attributes": {"session_certificate_thumbprint": {"type": "string", "optional": true}}
+		}`)}
+		_, err := loadDefinition(Definition{Settings: Settings{Name: "x", Address: "a/b/x"}, FS: fs})
+		if err == nil || !strings.Contains(err.Error(), "collides with a built-in") {
+			t.Errorf("expected collision error, got: %v", err)
+		}
+	})
+
+	t.Run("pass-through attributes may be redeclared", func(t *testing.T) {
+		pd, err := loadDefinition(Definition{Settings: Settings{Name: "x", Address: "a/b/x"}, FS: overrideDefinitionFS()})
+		if err != nil {
+			t.Fatalf("loadDefinition: %v", err)
+		}
+		for _, name := range []string{"server", "certificate_path", "certificate_password"} {
+			if !pd.overriddenBuiltins[name] {
+				t.Errorf("%s not recorded as an overridden built-in", name)
+			}
+		}
+		if pd.overriddenBuiltins["endpoint"] {
+			t.Error("endpoint is not a built-in and must not be recorded as overridden")
+		}
+	})
+
 	t.Run("bad provider name", func(t *testing.T) {
 		_, err := loadDefinition(Definition{Settings: Settings{Name: "Bad-Name", Address: "a/b/x"}, FS: base()})
 		if err == nil || !strings.Contains(err.Error(), "must match") {
@@ -181,12 +209,27 @@ func TestLoadDefinitionErrors(t *testing.T) {
 // sidecar, registering teardown. It returns the configured provider.
 func configureDefinitionProvider(t *testing.T, endpoint string) *definitionProvider {
 	t.Helper()
+	p, schemaResp := configureDefinitionProviderFS(t, testDefinitionFS(), map[string]tftypes.Value{
+		"endpoint": tftypes.NewValue(tftypes.String, nullableString(endpoint)),
+	})
+	if _, ok := schemaResp.Schema.Attributes["endpoint"]; !ok {
+		t.Fatal("custom attribute endpoint missing from provider schema")
+	}
+	return p
+}
+
+// configureDefinitionProviderFS loads a definition from fs and configures it
+// against a live sidecar. overrides is merged over nullProviderAttrs, so it
+// must carry a value for every custom attribute (and for every overridden
+// built-in whose type differs from string).
+func configureDefinitionProviderFS(t *testing.T, fs fstest.MapFS, overrides map[string]tftypes.Value) (*definitionProvider, *fwprovider.SchemaResponse) {
+	t.Helper()
 	ctx := context.Background()
 
 	newProvider, factory, err := NewProviderFactory(Definition{
 		Settings: Settings{Name: "sampletest", Address: "registry.terraform.io/test/sampletest"},
 		Version:  "0.0.1-test",
-		FS:       testDefinitionFS(),
+		FS:       fs,
 	})
 	if err != nil {
 		t.Fatalf("NewProviderFactory: %v", err)
@@ -199,12 +242,11 @@ func configureDefinitionProvider(t *testing.T, endpoint string) *definitionProvi
 	if schemaResp.Diagnostics.HasError() {
 		t.Fatalf("provider schema: %v", schemaResp.Diagnostics)
 	}
-	if _, ok := schemaResp.Schema.Attributes["endpoint"]; !ok {
-		t.Fatal("custom attribute endpoint missing from provider schema")
-	}
 
 	attrs := nullProviderAttrs()
-	attrs["endpoint"] = tftypes.NewValue(tftypes.String, nullableString(endpoint))
+	for k, v := range overrides {
+		attrs[k] = v
+	}
 	objType := schemaResp.Schema.Type().TerraformType(ctx).(tftypes.Object)
 	raw := tftypes.NewValue(objType, attrs)
 
@@ -215,7 +257,84 @@ func configureDefinitionProvider(t *testing.T, endpoint string) *definitionProvi
 	if configureResp.Diagnostics.HasError() {
 		t.Fatalf("provider configure: %v", configureResp.Diagnostics)
 	}
-	return p
+	return p, schemaResp
+}
+
+// overrideDefinitionFS is testDefinitionFS with a provider manifest that
+// redeclares three built-in pass-through attributes: server with a different
+// type, and certificate_path / certificate_password with the derived
+// provider's own env names.
+func overrideDefinitionFS() fstest.MapFS {
+	fs := testDefinitionFS()
+	fs["provider/provider.tfps.json"] = &fstest.MapFile{Data: []byte(`{
+		"version": 1,
+		"attributes": {
+			"endpoint":             {"type": "string", "optional": true},
+			"server":               {"type": "int", "optional": true, "description": "Derived server slot."},
+			"certificate_path":     {"type": "string", "optional": true, "env": "SAMPLETEST_CERT_PATH"},
+			"certificate_password": {"type": "string", "optional": true, "sensitive": true}
+		}
+	}`)}
+	return fs
+}
+
+// TestPassthroughOverride verifies a derived provider may redeclare the
+// built-in pass-through attributes: the schema carries its declaration, the
+// value reaches scripts only via $global:ProviderData.Config, and the engine's
+// own env fallback no longer feeds the overridden attribute.
+func TestPassthroughOverride(t *testing.T) {
+	t.Setenv(envCertificatePassword, "engine-env-must-not-leak")
+	t.Setenv("SAMPLETEST_CERT_PATH", "/from/derived/env.pfx")
+
+	p, schemaResp := configureDefinitionProviderFS(t, overrideDefinitionFS(), map[string]tftypes.Value{
+		"endpoint":             tftypes.NewValue(tftypes.String, "ep1"),
+		"server":               tftypes.NewValue(tftypes.Number, 42),
+		"certificate_path":     tftypes.NewValue(tftypes.String, nil),
+		"certificate_password": tftypes.NewValue(tftypes.String, nil),
+		// Not overridden: still a built-in, still top-level.
+		"certificate_thumbprint": tftypes.NewValue(tftypes.String, "ABCDEF0123456789ABCDEF0123456789ABCDEF01"),
+	})
+
+	if got := schemaResp.Schema.Attributes["server"].GetDescription(); got != "Derived server slot." {
+		t.Errorf("server description = %q, want the derived declaration", got)
+	}
+	if !schemaResp.Schema.Attributes["certificate_password"].IsSensitive() {
+		t.Error("overridden certificate_password lost its sensitive flag")
+	}
+
+	resp, err := p.psManager.Execute("create", `
+		$cfg = $global:ProviderData.Config
+		[PSCustomObject]@{
+			id                  = "probe"
+			config_server       = $cfg.server
+			config_path         = $cfg.certificate_path
+			config_has_password = $cfg.ContainsKey('certificate_password')
+			top_has_server      = $global:ProviderData.ContainsKey('server')
+			top_has_path        = $global:ProviderData.ContainsKey('certificate_path')
+			top_has_password    = $global:ProviderData.ContainsKey('certificate_password')
+			top_thumbprint      = $global:ProviderData.certificate_thumbprint
+		}
+	`, nil, 0)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !resp.Success {
+		t.Fatalf("script error: %s", resp.Error)
+	}
+	want := map[string]string{
+		"config_server":       "42",
+		"config_path":         "/from/derived/env.pfx", // the derived provider's env, not the engine's
+		"config_has_password": "false",
+		"top_has_server":      "false",
+		"top_has_path":        "false",
+		"top_has_password":    "false", // engine env fallback skipped for an overridden attribute
+		"top_thumbprint":      "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+	}
+	for k, v := range want {
+		if got := fmt.Sprintf("%v", resp.OutputData[k]); got != v {
+			t.Errorf("%s = %q, want %q", k, got, v)
+		}
+	}
 }
 
 // itemResource instantiates and configures the "item" dynamic resource.

@@ -93,6 +93,12 @@ type providerDefinition struct {
 	shutdownScript   string // provider/scripts/shutdown.ps1, "" when absent
 	resources        []*ResourceDefinition
 	dataSources      []*DataSourceDefinition
+
+	// overriddenBuiltins names the built-in pass-through attributes the
+	// provider manifest redeclares (see passthroughProviderAttributes). The
+	// engine skips them when decoding its own model, so their values reach
+	// scripts only via $global:ProviderData.Config.
+	overriddenBuiltins map[string]bool
 }
 
 // Serve loads the definition and serves the provider until Terraform closes
@@ -159,9 +165,18 @@ func loadDefinition(def Definition) (*providerDefinition, error) {
 		}
 		builtin := builtinProviderAttributes()
 		for name := range m.Attributes {
-			if _, taken := builtin[name]; taken {
-				return nil, fmt.Errorf("%s: attribute %q collides with a built-in provider attribute", providerManifestPath, name)
+			if _, taken := builtin[name]; !taken {
+				continue
 			}
+			if !passthroughProviderAttributes[name] {
+				return nil, fmt.Errorf("%s: attribute %q collides with a built-in provider attribute "+
+					"(only the pass-through connection arguments %s may be redeclared)",
+					providerManifestPath, name, passthroughNames())
+			}
+			if pd.overriddenBuiltins == nil {
+				pd.overriddenBuiltins = make(map[string]bool)
+			}
+			pd.overriddenBuiltins[name] = true
 		}
 		attrs, err := buildProviderAttributes(m)
 		if err != nil {

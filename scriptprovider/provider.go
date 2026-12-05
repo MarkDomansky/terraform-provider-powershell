@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,9 +25,37 @@ import (
 // Environment variables consulted when the corresponding provider attribute is
 // not set in configuration, so secrets can stay out of .tf/.tfvars files.
 const (
-	envPassword        = "POWERSHELL_PROVIDER_PASSWORD"
-	envSessionPassword = "POWERSHELL_PROVIDER_SESSION_PASSWORD"
+	envPassword            = "POWERSHELL_PROVIDER_PASSWORD"
+	envCertificatePassword = "POWERSHELL_PROVIDER_CERTIFICATE_PASSWORD"
+	envSessionPassword     = "POWERSHELL_PROVIDER_SESSION_PASSWORD"
 )
+
+// passthroughProviderAttributes are the built-in connection arguments the
+// engine never consumes itself: it only copies them into $global:ProviderData.
+// A derived provider may redeclare any of them in provider.tfps.json, and its
+// declaration then REPLACES the built-in one: its own description, type and
+// env fallback apply, and the value reaches scripts as
+// $global:ProviderData.Config.<name> like every other custom attribute.
+// Everything else (startup_script, timeout, provider_data, session_*, ...)
+// drives engine behavior and can never be redeclared.
+var passthroughProviderAttributes = map[string]bool{
+	"server":                 true,
+	"username":               true,
+	"password":               true,
+	"certificate_thumbprint": true,
+	"certificate_path":       true,
+	"certificate_password":   true,
+}
+
+// passthroughNames lists passthroughProviderAttributes sorted, for messages.
+func passthroughNames() string {
+	names := make([]string, 0, len(passthroughProviderAttributes))
+	for n := range passthroughProviderAttributes {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
 
 // Compile-time assertions that PowerShellProvider satisfies the framework's
 // provider interfaces. If a required method is missing or has the wrong
@@ -57,24 +87,26 @@ type PowerShellProviderModel struct {
 	Server                types.String `tfsdk:"server"`
 	Username              types.String `tfsdk:"username"`
 	Password              types.String `tfsdk:"password"`
-	CertThumbprint        types.String `tfsdk:"cert_thumbprint"`
+	CertificateThumbprint types.String `tfsdk:"certificate_thumbprint"`
+	CertificatePath       types.String `tfsdk:"certificate_path"`
+	CertificatePassword   types.String `tfsdk:"certificate_password"`
 	ProviderData          types.String `tfsdk:"provider_data"`
 	SensitiveProviderData types.String `tfsdk:"sensitive_provider_data"`
 
 	// Remote session arguments (session_*). When session_type is set the host
 	// connects to the remote computer first and runs every script there.
-	SessionType              types.String `tfsdk:"session_type"`
-	SessionHost              types.String `tfsdk:"session_host"`
-	SessionPort              types.Int64  `tfsdk:"session_port"`
-	SessionUsername          types.String `tfsdk:"session_username"`
-	SessionPassword          types.String `tfsdk:"session_password"`
-	SessionUseSSL            types.Bool   `tfsdk:"session_use_ssl"`
-	SessionAuthentication    types.String `tfsdk:"session_authentication"`
-	SessionCertThumbprint    types.String `tfsdk:"session_cert_thumbprint"`
-	SessionConfigurationName types.String `tfsdk:"session_configuration_name"`
-	SessionKeyFile           types.String `tfsdk:"session_key_file"`
-	SessionVMName            types.String `tfsdk:"session_vm_name"`
-	SessionVMId              types.String `tfsdk:"session_vm_id"`
+	SessionType                  types.String `tfsdk:"session_type"`
+	SessionHost                  types.String `tfsdk:"session_host"`
+	SessionPort                  types.Int64  `tfsdk:"session_port"`
+	SessionUsername              types.String `tfsdk:"session_username"`
+	SessionPassword              types.String `tfsdk:"session_password"`
+	SessionUseSSL                types.Bool   `tfsdk:"session_use_ssl"`
+	SessionAuthentication        types.String `tfsdk:"session_authentication"`
+	SessionCertificateThumbprint types.String `tfsdk:"session_certificate_thumbprint"`
+	SessionConfigurationName     types.String `tfsdk:"session_configuration_name"`
+	SessionKeyFile               types.String `tfsdk:"session_key_file"`
+	SessionVMName                types.String `tfsdk:"session_vm_name"`
+	SessionVMId                  types.String `tfsdk:"session_vm_id"`
 }
 
 // New returns a factory function for creating the provider.
@@ -209,9 +241,29 @@ func builtinProviderAttributes() map[string]schema.Attribute {
 			Optional:  true,
 			Sensitive: true,
 		},
-		"cert_thumbprint": schema.StringAttribute{
-			Description: "Certificate thumbprint made available to scripts as $global:ProviderData.cert_thumbprint.",
-			Optional:    true,
+		"certificate_thumbprint": schema.StringAttribute{
+			Description: "Certificate thumbprint made available to scripts as $global:ProviderData.certificate_thumbprint. " +
+				"The engine does not use it itself; what it means is up to the script. Most consumers " +
+				"(-CertificateThumbprint parameters, the Cert: drive) look the certificate up in the Windows " +
+				"certificate store, so it is effectively Windows-only - use certificate_path on Linux and macOS. " +
+				"The lookup happens wherever the scripts run: on the remote computer when session_type is set.",
+			Optional: true,
+		},
+		"certificate_path": schema.StringAttribute{
+			Description: "Path to a certificate file (typically a PFX holding the private key) made available to " +
+				"scripts as $global:ProviderData.certificate_path - the cross-platform alternative to " +
+				"certificate_thumbprint. The engine does not open the file; scripts pass it on (e.g. " +
+				"-CertificateFilePath). It is resolved wherever the scripts run: on the remote computer when " +
+				"session_type is set.",
+			Optional: true,
+		},
+		"certificate_password": schema.StringAttribute{
+			Description: "Password protecting the file named by certificate_path, made available to scripts as " +
+				"$global:ProviderData.certificate_password (a plain string - convert it with " +
+				"ConvertTo-SecureString -AsPlainText where a SecureString is required). Marked sensitive. " +
+				"Can also be supplied via the " + envCertificatePassword + " environment variable.",
+			Optional:  true,
+			Sensitive: true,
 		},
 		"provider_data": schema.StringAttribute{
 			Description: "Arbitrary provider data as a JSON object string (use jsonencode({...})). " +
@@ -271,9 +323,12 @@ func builtinProviderAttributes() map[string]schema.Attribute {
 				"(Default, Basic, Negotiate, Kerberos, Credssp, Digest, NegotiateWithImplicitCredential).",
 			Optional: true,
 		},
-		"session_cert_thumbprint": schema.StringAttribute{
+		"session_certificate_thumbprint": schema.StringAttribute{
 			Description: "winrm only: client-certificate thumbprint for certificate authentication " +
-				"(used instead of username/password).",
+				"(New-PSSession -CertificateThumbprint, used instead of username/password). The certificate " +
+				"and its private key must already be in the Windows certificate store of the account running " +
+				"terraform - WinRM has no certificate-file option and the provider never imports one - so this " +
+				"is effectively Windows-only.",
 			Optional: true,
 		},
 		"session_configuration_name": schema.StringAttribute{
@@ -307,6 +362,7 @@ func (p *PowerShellProvider) Configure(ctx context.Context, req provider.Configu
 		return
 	}
 
+	applyEnvFallbacks(&config, nil)
 	psManager := configureEngine(ctx, config, nil, "", "", &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
@@ -320,9 +376,34 @@ func (p *PowerShellProvider) Configure(ctx context.Context, req provider.Configu
 	resp.ResourceData = p
 }
 
+// applyEnvFallbacks fills the built-in secrets from their environment variables
+// when configuration left them null, so they can stay out of .tf/.tfvars files
+// entirely. Explicit configuration wins over env. Attributes named in
+// overridden belong to a derived provider's own declaration (see
+// passthroughProviderAttributes), so the engine's env names must not feed them.
+func applyEnvFallbacks(config *PowerShellProviderModel, overridden map[string]bool) {
+	fallbacks := []struct {
+		name  string
+		env   string
+		value *types.String
+	}{
+		{"password", envPassword, &config.Password},
+		{"certificate_password", envCertificatePassword, &config.CertificatePassword},
+		{"session_password", envSessionPassword, &config.SessionPassword},
+	}
+	for _, f := range fallbacks {
+		if overridden[f.name] || !f.value.IsNull() {
+			continue
+		}
+		if v := os.Getenv(f.env); v != "" {
+			*f.value = types.StringValue(v)
+		}
+	}
+}
+
 // configureEngine performs the engine bootstrap shared by the generic powershell
-// provider and definition-based (derived) providers: environment fallbacks for
-// secrets, timeout defaulting, sidecar launch, the one-time configure command
+// provider and definition-based (derived) providers: timeout defaulting,
+// sidecar launch, the one-time configure command
 // (provider data + optional remote session), startup script(s), and shutdown
 // script registration. It returns the ready PSManager, or nil after appending a
 // diagnostic on failure.
@@ -337,19 +418,6 @@ func configureEngine(ctx context.Context, config PowerShellProviderModel,
 	extraProviderData map[string]interface{},
 	definitionStartupScript, definitionShutdownScript string,
 	diags *diag.Diagnostics) *PSManager {
-	// Fall back to environment variables for the secrets, so they can stay out
-	// of .tf/.tfvars files entirely. Explicit configuration wins over env.
-	if config.Password.IsNull() {
-		if v := os.Getenv(envPassword); v != "" {
-			config.Password = types.StringValue(v)
-		}
-	}
-	if config.SessionPassword.IsNull() {
-		if v := os.Getenv(envSessionPassword); v != "" {
-			config.SessionPassword = types.StringValue(v)
-		}
-	}
-
 	// Default to a 1-hour timeout; override only when the user set one explicitly.
 	// (Unknown values can occur during planning when the timeout is computed.)
 	timeout := defaultTimeoutSeconds * time.Second
@@ -493,8 +561,14 @@ func buildProviderData(config PowerShellProviderModel) (map[string]interface{}, 
 	if v := strOrEmpty(config.Password); v != "" {
 		data["password"] = v
 	}
-	if v := strOrEmpty(config.CertThumbprint); v != "" {
-		data["cert_thumbprint"] = v
+	if v := strOrEmpty(config.CertificateThumbprint); v != "" {
+		data["certificate_thumbprint"] = v
+	}
+	if v := strOrEmpty(config.CertificatePath); v != "" {
+		data["certificate_path"] = v
+	}
+	if v := strOrEmpty(config.CertificatePassword); v != "" {
+		data["certificate_password"] = v
 	}
 	if nested, err := parseJSONObject(config.ProviderData, "provider_data"); err != nil {
 		return nil, err
@@ -543,10 +617,10 @@ func validateSessionConfig(config PowerShellProviderModel, diags *diag.Diagnosti
 	// Which session_* arguments are set, for the "requires session_type" check
 	// and the per-transport applicability rules.
 	winrmOnly := map[string]bool{
-		"session_use_ssl":            !config.SessionUseSSL.IsNull() && !config.SessionUseSSL.IsUnknown(),
-		"session_authentication":     isSet(config.SessionAuthentication),
-		"session_cert_thumbprint":    isSet(config.SessionCertThumbprint),
-		"session_configuration_name": isSet(config.SessionConfigurationName),
+		"session_use_ssl":                !config.SessionUseSSL.IsNull() && !config.SessionUseSSL.IsUnknown(),
+		"session_authentication":         isSet(config.SessionAuthentication),
+		"session_certificate_thumbprint": isSet(config.SessionCertificateThumbprint),
+		"session_configuration_name":     isSet(config.SessionConfigurationName),
 	}
 	sshOnly := map[string]bool{
 		"session_key_file": isSet(config.SessionKeyFile),
@@ -637,7 +711,7 @@ func buildSessionConfig(config PowerShellProviderModel) *PSSessionConfig {
 		Username:          strOrEmpty(config.SessionUsername),
 		Password:          strOrEmpty(config.SessionPassword),
 		Authentication:    strOrEmpty(config.SessionAuthentication),
-		CertThumbprint:    strOrEmpty(config.SessionCertThumbprint),
+		CertThumbprint:    strOrEmpty(config.SessionCertificateThumbprint),
 		ConfigurationName: strOrEmpty(config.SessionConfigurationName),
 		KeyFile:           strOrEmpty(config.SessionKeyFile),
 		VMName:            strOrEmpty(config.SessionVMName),
