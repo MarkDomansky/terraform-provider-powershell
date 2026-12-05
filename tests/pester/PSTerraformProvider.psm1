@@ -63,10 +63,10 @@ function Resolve-Sidecar {
     $name = "pshost$script:Exe"
     $rid = Get-DotnetRid
     $candidates = @(
-        "csharp/PSHost/bin/Release/net9.0/$rid/$name",
-        "csharp/PSHost/bin/Debug/net9.0/$rid/$name",
-        "csharp/PSHost/bin/Release/net9.0/$name",
-        "csharp/PSHost/bin/Debug/net9.0/$name"
+        "csharp/PSHost/bin/Release/net11.0/$rid/$name",
+        "csharp/PSHost/bin/Debug/net11.0/$rid/$name",
+        "csharp/PSHost/bin/Release/net11.0/$name",
+        "csharp/PSHost/bin/Debug/net11.0/$name"
     ) | ForEach-Object { Join-Path $script:RepoRoot $_ }
     foreach ($c in $candidates) { if (Test-Path $c) { return (Resolve-Path $c).Path } }
 
