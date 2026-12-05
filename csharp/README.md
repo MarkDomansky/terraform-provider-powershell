@@ -1,6 +1,6 @@
 # PSHost — PowerShell sidecar for the Terraform provider
 
-This directory contains the **pshost** sidecar: a small .NET 9 console application
+This directory contains the **pshost** sidecar: a small .NET 11 console application
 that hosts a live PowerShell runspace and executes scripts on behalf of the
 Go-based Terraform provider in this repository.
 
@@ -298,7 +298,8 @@ sequenceDiagram
 
 ## Building
 
-Requires the **.NET 9 SDK**.
+Requires the **.NET 11 SDK**. The .NET major version tracks the bundled
+PowerShell SDK (PowerShell 7.7 is built on .NET 11), so the two are upgraded together.
 
 ```bash
 # Build the sidecar for the current platform

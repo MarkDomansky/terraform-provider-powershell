@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '11.0.x'
       - name: Build PSHost for linux-x64
         # Publish settings (single-file, self-extract, no-trim) live in the csproj.
         run: |
@@ -85,7 +85,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '11.0.x'
       - name: Run C# tests
         run: dotnet test csharp/PSHost.Tests/ -v normal
 
@@ -132,7 +132,7 @@ jobs:
           cache: true
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '11.0.x'
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_wrapper: false
