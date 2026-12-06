@@ -3,6 +3,7 @@ package scriptprovider
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,6 +15,74 @@ func TestNewPSManager(t *testing.T) {
 		t.Fatalf("Failed to create PSManager: %v", err)
 	}
 	defer func() { _ = mgr.Close() }()
+}
+
+func TestEnvironmentReportsVersionsAndModules(t *testing.T) {
+	ctx := context.Background()
+	mgr, err := NewPSManager(ctx, 30*time.Second)
+	if err != nil {
+		t.Fatalf("Failed to create PSManager: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+
+	// A dynamic module needs no files, so this behaves the same on every OS (the
+	// SDK host loads the built-in cmdlets as snap-ins, which Get-Module omits).
+	if resp, err := mgr.Execute("startup", "New-Module -Name PSTFEnvProbe -ScriptBlock { } | Import-Module", nil, 0); err != nil || !resp.Success {
+		t.Fatalf("startup import failed: err=%v resp=%+v", err, resp)
+	}
+
+	env, err := mgr.Environment(0)
+	if err != nil {
+		t.Fatalf("Environment failed: %v", err)
+	}
+	if v, _ := env["pshost_powershell_version"].(string); !strings.HasPrefix(v, "7.") {
+		t.Errorf("pshost_powershell_version = %q, want 7.x", v)
+	}
+	if v, _ := env["pshost_dotnet_version"].(string); !strings.HasPrefix(v, ".NET") {
+		t.Errorf("pshost_dotnet_version = %q, want .NET ...", v)
+	}
+	modules, _ := env["modules"].([]interface{})
+	found := false
+	for _, m := range modules {
+		if s, _ := m.(string); strings.HasPrefix(s, "PSTFEnvProbe ") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("modules %v do not include PSTFEnvProbe", modules)
+	}
+
+	// The environment command must not disturb the runspace for later scripts.
+	resp, err := mgr.Execute("create", `[PSCustomObject]@{ id = "after-env" }`, nil, 0)
+	if err != nil || !resp.Success || resp.OutputData["id"] != "after-env" {
+		t.Errorf("create after Environment failed: err=%v resp=%+v", err, resp)
+	}
+}
+
+// pshost writes every script's warning/verbose/debug/information records to its
+// stderr. If nothing drains that pipe, it fills (a few KB to 64KB depending on
+// the OS) and pshost blocks mid-write, before it sends the response - so a
+// chatty script hung until the timeout killed the sidecar. Several MB of
+// warnings across a few calls must complete promptly.
+func TestChattyStderrDoesNotBlockSidecar(t *testing.T) {
+	ctx := context.Background()
+	mgr, err := NewPSManager(ctx, 30*time.Second)
+	if err != nil {
+		t.Fatalf("Failed to create PSManager: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+
+	script := `1..2000 | ForEach-Object { Write-Warning ("w$_ " + ('x' * 1000)) }
+[PSCustomObject]@{ id = "chatty" }`
+	for i := 0; i < 3; i++ {
+		resp, err := mgr.Execute("create", script, nil, 20*time.Second)
+		if err != nil {
+			t.Fatalf("call %d: Execute failed (sidecar blocked on stderr?): %v", i, err)
+		}
+		if !resp.Success || resp.OutputData["id"] != "chatty" {
+			t.Fatalf("call %d: unexpected response %+v", i, resp)
+		}
+	}
 }
 
 func TestExecuteSimpleScript(t *testing.T) {

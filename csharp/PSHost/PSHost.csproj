@@ -32,10 +32,20 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The PowerShell SDK version pins the .NET major: PowerShell 7.7 is built on
-         .NET 11. Bump TargetFramework (here, in PSHost.Tests, and setup-dotnet in
-         the workflows) together with this version. -->
-    <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.7.*" />
+    <!-- Pinned EXACTLY, not 7.7.*: the version shipped in a release must be the
+         one the docs state, and a rebuild of the same commit must embed the same
+         PowerShell. Dependabot (.github/dependabot.yml) opens the patch bumps;
+         that PR is also the commit that cuts a release carrying the patch.
+         Update the "Requirements" versions in docs/index.md in the same PR -
+         tests/pester/Versions.Tests.ps1 fails until you do.
+
+         The bundled .NET runtime is NOT set here: a self-contained publish takes
+         the runtime the .NET SDK ships with, so it is pinned by global.json.
+
+         The PowerShell SDK version pins the .NET major: PowerShell 7.7 is built on
+         .NET 11. A minor bump (7.8) means a new .NET major - bump TargetFramework
+         here and in PSHost.Tests, and global.json, together with this version. -->
+    <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.7.0" />
   </ItemGroup>
 
 </Project>

@@ -70,6 +70,10 @@ public sealed class RunspaceManager : IDisposable
         {
             return Configure(request);
         }
+        if (string.Equals(request.Action, "environment", StringComparison.OrdinalIgnoreCase))
+        {
+            return DescribeEnvironment();
+        }
 
         // Per-call input is handed to the script as the bound -InputData parameter
         // (the PSEngine model). The action is injected into the built script so the
@@ -165,6 +169,74 @@ public sealed class RunspaceManager : IDisposable
         {
             return Failure($"Failed to configure PowerShell host: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Handles the built-in <c>environment</c> command, which the provider sends for
+    /// diagnostic logging only. Reports the PowerShell and .NET versions embedded in
+    /// this pshost build (the PowerShell SDK version floats within its minor at
+    /// build time, so only the running binary knows the exact patch), the remote
+    /// session's PowerShell when one is open (scripts run THERE, possibly on Windows
+    /// PowerShell 5.1), and every module imported into the execution runspace.
+    /// Sent once after configure and again after the startup scripts, so the module
+    /// list captures whatever a derived provider's startup.ps1 (or the
+    /// practitioner's startup_script) imported. Never throws.
+    /// </summary>
+    public CommandResponse DescribeEnvironment()
+    {
+        try
+        {
+            var data = new Dictionary<string, object?>
+            {
+                ["pshost_powershell_version"] = InvokeForString(_bootstrapRunspace,
+                    "$PSVersionTable.PSVersion.ToString()"),
+                ["pshost_dotnet_version"] = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+                ["pshost_os"] = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+                ["pshost_arch"] = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
+            };
+
+            if (_session != null)
+            {
+                // Plain strings only: they survive remoting deserialization intact, and
+                // [Environment]::OSVersion exists on Windows PowerShell 5.1 as well as 7.
+                data["session_powershell_version"] = InvokeForString(_activeRunspace,
+                    "$PSVersionTable.PSVersion.ToString()");
+                data["session_powershell_edition"] = InvokeForString(_activeRunspace,
+                    "[string]$PSVersionTable.PSEdition");
+                data["session_os"] = InvokeForString(_activeRunspace,
+                    "[System.Environment]::OSVersion.VersionString");
+            }
+
+            // ModuleBase is included because "which copy loaded" (CurrentUser vs
+            // AllUsers vs a bundled path) is the usual question with version conflicts.
+            using var ps = PowerShell.Create();
+            ps.Runspace = _activeRunspace;
+            ps.AddScript(
+                "Get-Module | Sort-Object Name | " +
+                "ForEach-Object { '{0} {1} ({2})' -f $_.Name, $_.Version, $_.ModuleBase }");
+            data["modules"] = ps.Invoke()
+                .Where(o => o?.BaseObject != null)
+                .Select(o => (object?)o.BaseObject.ToString())
+                .ToArray();
+
+            return new CommandResponse { Success = true, OutputData = data, Error = "" };
+        }
+        catch (Exception ex)
+        {
+            return Failure($"Failed to describe the PowerShell environment: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Runs a one-line expression in the given runspace and returns its first result
+    /// as a string ("" when it produced nothing).
+    /// </summary>
+    private static string InvokeForString(Runspace runspace, string script)
+    {
+        using var ps = PowerShell.Create();
+        ps.Runspace = runspace;
+        ps.AddScript(script);
+        return ps.Invoke().FirstOrDefault()?.BaseObject?.ToString() ?? "";
     }
 
     /// <summary>
@@ -549,7 +621,7 @@ public sealed class RunspaceManager : IDisposable
 /// </summary>
 public class CommandRequest
 {
-    /// <summary>The operation being performed, e.g. "configure"/"create"/"read"/"update"/"delete".</summary>
+    /// <summary>The operation being performed, e.g. "configure"/"environment"/"create"/"read"/"update"/"delete".</summary>
     public string? Action { get; set; }
 
     /// <summary>The PowerShell script to run. Reads the $InputData parameter, emits one result object.</summary>

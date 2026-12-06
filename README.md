@@ -169,8 +169,8 @@ emitted object must have an `id` field that is a non-empty string. Emitting **no
 from a read script signals the resource is gone (Terraform removes it from state). If a
 script emits **more than one** object — for example because a cmdlet leaked its result —
 the operation **fails**; pipe stray cmdlet output to `Out-Null` to suppress it. All other
-PowerShell streams (Information/Warning/Verbose/Debug) are captured for diagnostics, and
-**any record written to the error stream marks the operation as failed**, even without a
+PowerShell streams (Information/Warning/Verbose/Debug) go to Terraform's log (`TF_LOG`)
+under the `pshost` subsystem, and **any record written to the error stream marks the operation as failed**, even without a
 thrown terminating error.
 
 > **Isolation:** CRUD scripts run in an isolated child scope. `$global:ProviderState`

@@ -79,6 +79,51 @@ function Resolve-Sidecar {
     throw "Could not find the compiled pshost sidecar. Build it (dotnet publish csharp/PSHost) or set PSHOST_PATH."
 }
 
+function Remove-StaleStagedFile {
+    # .bin is reused across runs, and copying a sidecar build into it never
+    # removes what an earlier, different build left there. A self-contained
+    # single-file pshost loads runtime files it finds beside it, so leftovers
+    # from an older framework-dependent build (hostfxr.dll, a .NET 9
+    # System.Private.CoreLib.dll, pshost.runtimeconfig.json, ...) crash it on
+    # start: every test then fails with "pshost sidecar exited without sending
+    # a response". Delete every file the current sidecar build does not ship.
+    #
+    # Mirror, not wipe: each test file re-stages into this same dir, and a
+    # sidecar from the previous file can still hold its own files open for a
+    # moment. Those are files the current build ships, so they are kept here
+    # (and overwritten by the copy); only extras are deleted.
+    param(
+        [Parameter(Mandatory)][string]$BinDir,
+        [Parameter(Mandatory)][string]$SourceDir,
+        [string[]]$Keep = @()
+    )
+
+    $comparer = if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+    $expected = [System.Collections.Generic.HashSet[string]]::new($comparer)
+    Get-ChildItem -LiteralPath $SourceDir -Recurse -File -Force | ForEach-Object {
+        [void]$expected.Add([IO.Path]::GetRelativePath($SourceDir, $_.FullName))
+    }
+    foreach ($k in $Keep) { [void]$expected.Add([IO.Path]::GetRelativePath($BinDir, $k)) }
+
+    $stale = @(Get-ChildItem -LiteralPath $BinDir -Recurse -File -Force |
+        Where-Object { -not $expected.Contains([IO.Path]::GetRelativePath($BinDir, $_.FullName)) })
+    foreach ($file in $stale) {
+        try {
+            Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+        } catch {
+            throw "Stale file '$($file.FullName)' is left over from a different pshost build and is locked, so it cannot be removed. Stop any running pshost/terraform processes and delete '$BinDir'. ($($_.Exception.Message))"
+        }
+    }
+    if ($stale.Count) { Write-TFLog "removed $($stale.Count) stale file(s) from $BinDir" }
+
+    # Drop directories the removals emptied (deepest first), e.g. old satellite
+    # resource folders. Best effort: an editor's file watcher may hold one.
+    Get-ChildItem -LiteralPath $BinDir -Recurse -Directory -Force |
+        Sort-Object { $_.FullName.Length } -Descending |
+        Where-Object { -not (Get-ChildItem -LiteralPath $_.FullName -Force) } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
 function Initialize-ProviderBin {
     # Build the provider from source and stage it next to the sidecar in a
     # dedicated bin dir, so findSidecarBinary resolves the sidecar by proximity.
@@ -128,18 +173,27 @@ function Initialize-ProviderBin {
     # When the whole suite runs, each test file re-imports this module and re-stages
     # into the shared .bin dir. A sidecar process spawned by a previous test file can
     # still hold a DLL here for a moment after its terraform destroy, locking the
-    # copy. Retry briefly; if a file stays locked but the sidecar is already staged,
-    # that copy is byte-identical and safe to keep.
+    # copy. Retry briefly; if a file stays locked but the staged sidecar is already
+    # this exact build, that copy is identical and safe to keep.
     $sidecar = Resolve-Sidecar
     $sidecarDir = Split-Path -Parent $sidecar
     $sidecarExe = Join-Path $binDir "pshost$script:Exe"
+    Remove-StaleStagedFile -BinDir $binDir -SourceDir $sidecarDir -Keep $providerExe
+
+    # "This exact build": same size and timestamp (Copy-Item preserves the
+    # timestamp). Merely existing is not enough - it may be an older build.
+    $isCurrentBuild = {
+        $src = Get-Item -LiteralPath $sidecar
+        $dst = Get-Item -LiteralPath $sidecarExe -ErrorAction SilentlyContinue
+        $dst -and $dst.Length -eq $src.Length -and $dst.LastWriteTimeUtc -eq $src.LastWriteTimeUtc
+    }
     $staged = $false
     for ($i = 0; $i -lt 5 -and -not $staged; $i++) {
         try {
             Copy-Item -Path (Join-Path $sidecarDir '*') -Destination $binDir -Recurse -Force
             $staged = $true
         } catch {
-            if (Test-Path $sidecarExe) { $staged = $true } else { Start-Sleep -Milliseconds 200 }
+            if (& $isCurrentBuild) { $staged = $true } else { Start-Sleep -Milliseconds 200 }
         }
     }
     if (-not $staged) { throw "Failed to stage the pshost sidecar into '$binDir' (files locked)." }

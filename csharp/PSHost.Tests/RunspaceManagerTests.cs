@@ -17,6 +17,28 @@ public class RunspaceManagerTests : IDisposable
     }
 
     [Fact]
+    public void Execute_Environment_ReportsVersionsAndImportedModules()
+    {
+        // A startup script imports a module; the environment report must list it.
+        Assert.True(_manager.Execute(new CommandRequest
+        {
+            Action = "startup",
+            // A dynamic module: no files needed, so it behaves the same on every OS
+            // (the SDK host loads the built-in cmdlets as snap-ins, not modules).
+            Script = "New-Module -Name PSTFEnvProbe -ScriptBlock { } | Import-Module"
+        }).Success);
+
+        var response = _manager.Execute(new CommandRequest { Action = "environment" });
+
+        Assert.True(response.Success, response.Error);
+        Assert.StartsWith("7.", response.OutputData["pshost_powershell_version"]?.ToString());
+        Assert.StartsWith(".NET", response.OutputData["pshost_dotnet_version"]?.ToString());
+        Assert.False(response.OutputData.ContainsKey("session_powershell_version"));
+        var modules = Assert.IsType<object?[]>(response.OutputData["modules"]);
+        Assert.Contains(modules, m => m?.ToString()?.StartsWith("PSTFEnvProbe ") == true);
+    }
+
+    [Fact]
     public void Execute_SimpleScript_ReturnsOutputData()
     {
         var request = new CommandRequest
