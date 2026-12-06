@@ -1,0 +1,44 @@
+# Keeps the two pinned inputs that decide what pshost bundles current:
+#
+#   Microsoft.PowerShell.SDK (csharp/PSHost/PSHost.csproj) -> the embedded PowerShell
+#   .NET SDK (global.json)                                 -> the bundled .NET runtime
+#
+# Both are pinned exactly so a release embeds what docs/index.md states. Each
+# Dependabot PR is therefore also the commit that ships a security/servicing
+# patch: it targets beta, and its "build(deps): ..." title releases a patch
+# beta when squash-merged (see .releaserc.cjs).
+#
+# Dependabot does not edit the docs. tests/pester/Versions.Tests.ps1 compares the
+# versions a built pshost reports with the "Requirements" line in docs/index.md
+# and fails the PR until that line is updated in the same PR.
+#
+# Only patch updates: PowerShell 7.8 / .NET 12 is a deliberate cross-cutting
+# upgrade (TargetFramework, both csproj files, global.json, docs) - see the
+# comment on the PackageReference in PSHost.csproj.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /csharp/PSHost
+    target-branch: beta
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: Microsoft.PowerShell.SDK
+    ignore:
+      - dependency-name: Microsoft.PowerShell.SDK
+        update-types: [version-update:semver-major, version-update:semver-minor]
+    commit-message:
+      prefix: build
+      include: scope
+
+  - package-ecosystem: dotnet-sdk
+    directory: /
+    target-branch: beta
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major, version-update:semver-minor]
+    commit-message:
+      prefix: build
+      include: scope

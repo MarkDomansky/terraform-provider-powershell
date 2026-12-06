@@ -466,6 +466,20 @@ func configureEngine(ctx context.Context, config PowerShellProviderModel,
 		return nil
 	}
 
+	// Record the runtime before any user code runs, so a bug report carries the
+	// exact PowerShell/.NET versions even when the startup script then fails.
+	logEnvironment(ctx, psManager, "configure", timeout)
+
+	// abortStartup logs the environment again (the modules a failed startup did
+	// manage to import are often the clue, e.g. a version conflict), then tears
+	// the sidecar down and reports the failure.
+	abortStartup := func(summary, detail string) *PSManager {
+		logEnvironment(ctx, psManager, "startup failed", timeout)
+		_ = psManager.Close()
+		diags.AddError(summary, detail)
+		return nil
+	}
+
 	// A derived provider's embedded startup.ps1 runs first (typically connect /
 	// authenticate using $global:ProviderData.Config), so the practitioner's
 	// startup_script below runs against an already-initialized provider.
@@ -473,20 +487,12 @@ func configureEngine(ctx context.Context, config PowerShellProviderModel,
 		tflog.Info(ctx, "Executing provider definition startup script")
 		result, err := psManager.Execute("startup", definitionStartupScript, nil, timeout)
 		if err != nil {
-			_ = psManager.Close()
-			diags.AddError(
-				"Provider startup failed",
-				fmt.Sprintf("Failed to execute the provider's built-in startup script: %s", err),
-			)
-			return nil
+			return abortStartup("Provider startup failed",
+				fmt.Sprintf("Failed to execute the provider's built-in startup script: %s", err))
 		}
 		if !result.Success {
-			_ = psManager.Close()
-			diags.AddError(
-				"Provider startup failed",
-				fmt.Sprintf("The provider's built-in startup script returned an error: %s", result.Error),
-			)
-			return nil
+			return abortStartup("Provider startup failed",
+				fmt.Sprintf("The provider's built-in startup script returned an error: %s", result.Error))
 		}
 	}
 
@@ -497,23 +503,21 @@ func configureEngine(ctx context.Context, config PowerShellProviderModel,
 			tflog.Info(ctx, "Executing provider startup script")
 			result, err := psManager.Execute("startup", startupScript, nil, timeout)
 			if err != nil {
-				_ = psManager.Close()
-				diags.AddError(
-					"Startup script failed",
-					fmt.Sprintf("Failed to execute provider startup script: %s", err),
-				)
-				return nil
+				return abortStartup("Startup script failed",
+					fmt.Sprintf("Failed to execute provider startup script: %s", err))
 			}
 			if !result.Success {
-				_ = psManager.Close()
-				diags.AddError(
-					"Startup script failed",
-					fmt.Sprintf("Provider startup script returned an error: %s", result.Error),
-				)
-				return nil
+				return abortStartup("Startup script failed",
+					fmt.Sprintf("Provider startup script returned an error: %s", result.Error))
 			}
 			tflog.Info(ctx, "Provider startup script completed successfully")
 		}
+	}
+
+	// Again after startup: the module list now shows what the startup scripts
+	// imported - for a derived provider, the version of the module it wraps.
+	if definitionStartupScript != "" || strOrEmpty(config.StartupScript) != "" {
+		logEnvironment(ctx, psManager, "startup", timeout)
 	}
 
 	// Register the shutdown scripts so they run once when the provider tears
@@ -533,6 +537,29 @@ func configureEngine(ctx context.Context, config PowerShellProviderModel,
 	}
 
 	return psManager
+}
+
+// logEnvironment logs, at INFO, what the sidecar reports about its runtime: the
+// embedded PowerShell and .NET versions, the remote session's PowerShell (when
+// session_type is set), and the imported modules with versions and paths. The
+// exact PowerShell patch is only known to the running binary (the SDK reference
+// floats within its minor at build time), so this - not the docs - is the
+// authoritative answer for a bug report. Best effort: a failure only warns.
+func logEnvironment(ctx context.Context, m *PSManager, phase string, timeout time.Duration) {
+	env, err := m.Environment(timeout)
+	if err != nil {
+		tflog.Warn(ctx, "Could not describe the PowerShell environment", map[string]interface{}{
+			"phase": phase,
+			"error": err.Error(),
+		})
+		return
+	}
+	fields := make(map[string]interface{}, len(env)+1)
+	for k, v := range env {
+		fields[k] = v
+	}
+	fields["phase"] = phase
+	tflog.Info(ctx, "PowerShell environment", fields)
 }
 
 // strOrEmpty returns the string value of a types.String, or "" when it is null or

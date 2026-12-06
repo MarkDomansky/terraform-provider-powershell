@@ -31,7 +31,7 @@ const (
 // ProviderData and Session are only populated on the one-time "configure" command
 // the provider sends before the startup script.
 type PSCommand struct {
-	Action       string                 `json:"action"`                  // configure | create | read | update | delete | startup | shutdown
+	Action       string                 `json:"action"`                  // configure | environment | create | read | update | delete | startup | shutdown
 	Script       string                 `json:"script"`                  // the PowerShell scriptblock to run
 	InputData    map[string]interface{} `json:"input_data"`              // passed to the script as the bound $InputData parameter
 	ProviderData map[string]interface{} `json:"provider_data,omitempty"` // connection args exposed to scripts as $global:ProviderData (configure only)
@@ -70,8 +70,11 @@ type PSManager struct {
 	cmd    *exec.Cmd      // the running sidecar process
 	stdin  io.WriteCloser // pipe we write commands to
 	stdout *bufio.Scanner // pipe we read responses from, line by line
-	stderr io.ReadCloser  // sidecar's stderr (drained on Close)
-	mu     sync.Mutex     // serializes Execute so only one command is in flight at a time
+	// stderrLog receives the sidecar's stderr (the scripts' non-output streams) and
+	// forwards it to tflog line by line. It must keep draining: an unread stderr
+	// pipe fills and blocks pshost mid-script.
+	stderrLog *sidecarLogWriter
+	mu        sync.Mutex // serializes Execute so only one command is in flight at a time
 
 	defaultTimeout time.Duration // used when a command passes timeout == 0
 
@@ -107,9 +110,8 @@ func NewPSManager(ctx context.Context, defaultTimeout time.Duration) (*PSManager
 	// binding the process to it via exec.CommandContext(ctx, ...) would kill the
 	// sidecar before any resource operation runs ("pipe is being closed"). The
 	// sidecar's lifetime is instead bounded explicitly by Close, so it is started
-	// detached from the request context. (ctx is retained in the signature for
-	// callers and potential future use such as startup logging.)
-	_ = ctx
+	// detached from the request context. ctx is only used for its logger: the
+	// stderr forwarder logs with a non-cancelling copy for the whole run.
 	cmd := exec.Command(sidecarPath)
 
 	stdin, err := cmd.StdinPipe()
@@ -123,11 +125,14 @@ func NewPSManager(ctx context.Context, defaultTimeout time.Duration) (*PSManager
 		return nil, fmt.Errorf("failed to create stdout pipe: %w", err)
 	}
 
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, fmt.Errorf("failed to create stderr pipe: %w", err)
-	}
+	// stderr goes to an io.Writer rather than a StderrPipe: os/exec then drains it
+	// on its own goroutine for the life of the process, and WaitDelay bounds how
+	// long Wait waits for that copy once pshost has exited (a process a script
+	// started can inherit the pipe and hold it open). Closing a pipe by hand while
+	// a read is blocked on it can hang on Windows.
+	stderrLog := newSidecarLogWriter(ctx)
+	cmd.Stderr = stderrLog
+	cmd.WaitDelay = 5 * time.Second
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("failed to start pshost sidecar process: %w", err)
@@ -143,7 +148,7 @@ func NewPSManager(ctx context.Context, defaultTimeout time.Duration) (*PSManager
 		cmd:            cmd,
 		stdin:          stdin,
 		stdout:         scanner,
-		stderr:         stderr,
+		stderrLog:      stderrLog,
 		defaultTimeout: defaultTimeout,
 	}
 
@@ -174,6 +179,25 @@ func (m *PSManager) Configure(providerData map[string]interface{}, session *PSSe
 		return fmt.Errorf("%s", resp.Error)
 	}
 	return nil
+}
+
+// Environment asks the sidecar to describe its runtime: the PowerShell and .NET
+// versions embedded in pshost, the remote session's PowerShell when one is open,
+// and the modules imported into the execution runspace ("modules", a list of
+// "Name Version (ModuleBase)" strings). It runs no user script. Used for
+// diagnostic logging; see logEnvironment.
+func (m *PSManager) Environment(timeout time.Duration) (map[string]interface{}, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	resp, err := m.roundTripLocked(PSCommand{Action: "environment"}, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if !resp.Success {
+		return nil, fmt.Errorf("%s", resp.Error)
+	}
+	return resp.OutputData, nil
 }
 
 // Execute sends a CRUD/lifecycle command to the PowerShell process and returns the
@@ -267,9 +291,6 @@ func (m *PSManager) terminateLocked() {
 	}
 	if m.stdin != nil {
 		_ = m.stdin.Close()
-	}
-	if m.stderr != nil {
-		_ = m.stderr.Close()
 	}
 }
 
@@ -373,21 +394,27 @@ func (m *PSManager) Close() error {
 		_, _ = fmt.Fprintln(m.stdin, "exit")
 		_ = m.stdin.Close()
 	}
-	if m.stderr != nil {
-		_ = m.stderr.Close()
-	}
 	if m.cmd != nil && m.cmd.Process != nil {
-		// Wait with a timeout, then force kill
+		// Wait with a timeout, then force kill. Wait also finishes the stderr copy
+		// (bounded by WaitDelay), so the shutdown script's last diagnostics are
+		// logged before the flush below.
 		done := make(chan error, 1)
 		go func() {
 			done <- m.cmd.Wait()
 		}()
+		// The exit status is irrelevant once shutdown was requested.
 		select {
 		case err := <-done:
-			_ = err // exit status is irrelevant once shutdown was requested
+			_ = err
 		case <-time.After(5 * time.Second):
 			_ = m.cmd.Process.Kill()
+			// Returns promptly: the process is gone and WaitDelay caps the I/O wait.
+			err := <-done
+			_ = err
 		}
+	}
+	if m.stderrLog != nil {
+		m.stderrLog.flush()
 	}
 	return shutdownErr
 }

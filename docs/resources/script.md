@@ -54,7 +54,7 @@ no `$OutputData` variable. The following are available inside any CRUD script:
 - Emit **exactly one** object to the output stream. The create script's emitted object **must** have an `id` field whose value is a non-empty string.
 - A read script that finds the resource gone should emit **nothing** — empty output tells Terraform to remove it from state.
 - If a script emits **more than one** object (e.g. leaked cmdlet output), the operation **fails**. Pipe stray cmdlet output to `Out-Null` so only your result object reaches the stream.
-- All other PowerShell streams (Information/Warning/Verbose/Debug) are captured for diagnostics, and **any record written to the error stream marks the operation as failed**, even without a thrown terminating error.
+- All other PowerShell streams go to Terraform's log under the `pshost` subsystem: Warning at `WARN`, Information at `INFO`, Verbose and Debug at `DEBUG` (see them with e.g. `TF_LOG=DEBUG`; `Write-Verbose`/`Write-Debug` only emit when `$VerbosePreference`/`$DebugPreference` is `Continue`). Don't write secrets to them. **Any record written to the error stream marks the operation as failed**, even without a thrown terminating error.
 
 ## Passing variables to script files
 

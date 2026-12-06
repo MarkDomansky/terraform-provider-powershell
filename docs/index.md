@@ -18,7 +18,16 @@ globals your `startup_script` seeds.
 
 - [Terraform](https://www.terraform.io/downloads) >= 1.0
 
-No PowerShell or .NET installation is required: each provider release bundles a self-contained `pshost` sidecar that embeds PowerShell 7 and the .NET runtime. The provider runs on every OS and architecture Terraform supports (Linux, macOS, and Windows on amd64 and arm64).
+No PowerShell or .NET installation is required: each provider release bundles a self-contained `pshost` sidecar that embeds PowerShell and the .NET runtime. The provider runs on every OS and architecture Terraform supports (Linux, macOS, and Windows on amd64 and arm64).
+
+This release embeds **PowerShell 7.7.0** on **.NET 11.0.0**. Modules run in-process, so this is the version their `#Requires -Version` / `PowerShellVersion` checks and assembly dependencies are evaluated against. When `session_type` is set, scripts run in the remote computer's PowerShell instead.
+
+To see exactly which versions a run is using, set `TF_LOG=INFO`. The provider logs a
+`PowerShell environment` entry once its host is configured and again after the startup
+scripts. The entry lists the embedded PowerShell and .NET versions, the remote
+session's PowerShell version and edition when `session_type` is set (your scripts run
+there), and every imported module with its version and path. Include those lines in
+bug reports.
 
 ## Example Usage
 

@@ -298,8 +298,17 @@ sequenceDiagram
 
 ## Building
 
-Requires the **.NET 11 SDK**. The .NET major version tracks the bundled
-PowerShell SDK (PowerShell 7.7 is built on .NET 11), so the two are upgraded together.
+Requires the **.NET 11 SDK** named in the repo-root `global.json` (or a newer patch
+of it). The .NET major version tracks the bundled PowerShell SDK (PowerShell 7.7 is
+built on .NET 11), so the two are upgraded together.
+
+What a release embeds is pinned exactly: `Microsoft.PowerShell.SDK` in
+`PSHost.csproj` sets the PowerShell version, and the SDK in `global.json` sets the
+.NET runtime (a self-contained publish bundles the runtime its SDK ships with).
+Dependabot opens patch bumps for both against `beta`. Merging one cuts a release,
+and `tests/pester/Versions.Tests.ps1` fails until the versions stated in
+`docs/index.md` match what the built `pshost` reports. Building your own `pshost`
+with different versions is just a matter of changing those two pins.
 
 ```bash
 # Build the sidecar for the current platform
