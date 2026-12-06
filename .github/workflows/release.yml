@@ -32,6 +32,7 @@ on:
       - 'LICENSE'
       - '.github/workflows/wiki-sync.yml'
       - '.github/scripts/Sync-DocsToWiki.ps1'
+      - '.github/dependents.txt'
   workflow_dispatch:
 
 permissions:
@@ -353,3 +354,40 @@ jobs:
             exit 1
           fi
           echo "::notice::Published v$ACTUAL"
+
+  # Derived providers built from TEMPLATE-terraform-provider-YOURPROVIDER pin
+  # the engine and bump the pin in their Dependency Updates workflow. That
+  # workflow polls daily. This job lets the repos in .github/dependents.txt
+  # react to the release straight away. The release has already been
+  # published by now, so a failed notification only warns.
+  notify-dependents:
+    name: Notify Dependent Providers
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/dependents.txt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Send engine-released dispatch
+        env:
+          # A fine-grained PAT with Contents: read and write on every listed
+          # repo. GITHUB_TOKEN cannot dispatch to other repositories.
+          GH_TOKEN: ${{ secrets.DEPENDENTS_DISPATCH_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::DEPENDENTS_DISPATCH_TOKEN is not set - dependent providers pick up v$VERSION on their daily Dependency Updates run."
+            exit 0
+          fi
+          for repo in $(grep -vE '^[[:space:]]*(#|$)' .github/dependents.txt | tr -d '\r'); do
+            if gh api "repos/$repo/dispatches" -f event_type=engine-released \
+                 -f "client_payload[version]=$VERSION" < /dev/null > /dev/null; then
+              echo "::notice::Notified $repo of v$VERSION"
+            else
+              echo "::warning::Could not notify $repo - check that DEPENDENTS_DISPATCH_TOKEN can write to it."
+            fi
+          done

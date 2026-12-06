@@ -55,6 +55,17 @@ timeouts. The fork's release pipeline downloads the matching sidecar binaries
 from this repo's releases at package time - derived providers never compile C#
 (or vendor engine code).
 
+## Staying current with the engine
+
+A derived provider pins the engine in `provider/settings.tfps.json`
+(`engine_version`). The template's **Dependency Updates** workflow checks
+daily for a newer engine release, and for newer versions of the PowerShell
+modules the provider pins. It opens a single `fix(deps):` pull request that
+moves every pin together. Repos listed in this repo's `.github/dependents.txt`
+are also notified right after each engine release, so their pull request
+opens within minutes instead of the next day. Either way, the workflow must
+be on the provider repo's default branch to run.
+
 ## Built-in provider attributes
 
 Every derived provider inherits this engine's provider attributes alongside

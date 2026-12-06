@@ -1,0 +1,9 @@
+# Repos that receive an `engine-released` repository_dispatch after every
+# engine release (release.yml, job notify-dependents). Each one runs its
+# Dependency Updates workflow straight away instead of on its daily schedule.
+#
+# One owner/repo per line. The DEPENDENTS_DISPATCH_TOKEN secret must be able
+# to write Contents on every repo listed. Repos missing from this list still
+# catch up within a day. Editing this file alone does not cut a release.
+markdomansky/TEMPLATE-terraform-provider-YOURPROVIDER
+markdomansky/terraform-provider-exchangeonlinemanagement
